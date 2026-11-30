@@ -16,7 +16,7 @@ def submit_image(path, operation, priority="normal", side=64):
     return submit_encoded(Path(path).read_bytes(), operation, priority, side)
 
 
-def submit_encoded(encoded, operation, priority="normal", side=64, *, owner=None, filename=None, delay_ms=0):
+def submit_encoded(encoded, operation, priority="normal", side=64, *, owner=None, filename=None, delay_ms=0, adaptive=False):
     if encoded.startswith(b"\x89PNG\r\n\x1a\n"):
         suffix = "png"
     elif encoded.startswith(b"\xff\xd8\xff"):
@@ -30,6 +30,14 @@ def submit_encoded(encoded, operation, priority="normal", side=64, *, owner=None
         raise ValueError("could not decode input image")
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = rgb.shape[:2]
+    if adaptive:
+        def tile_count():
+            return ((width + side - 1) // side) * ((height + side - 1) // side)
+
+        if tile_count() > 64:
+            delay_ms = 0
+        while side < 1024 and tile_count() > 128:
+            side = min(side * 2, 1024)
     return submit(rgb.tobytes(), width, height, operation, priority, side,
                   original=(suffix, encoded), owner=owner, filename=filename, delay_ms=delay_ms)
 

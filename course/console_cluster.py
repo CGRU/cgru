@@ -32,6 +32,7 @@ def main():
     # Refuse to attach to or reconfigure an existing farm.
     for port in (args.native_port,args.port):
         with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1",port))
     config.write_text(json.dumps({"cgru_config":{"af_servername":"127.0.0.1","af_serverport":args.native_port,
                                   "af_store_folder":str(store/"server")}}))

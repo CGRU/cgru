@@ -44,7 +44,8 @@ def events(directory):
     file = directory / "events.tsv"
     if not file.exists():
         return []
-    return [line.split() for line in file.read_text().splitlines() if len(line.split()) == 6]
+    return [[str(e[name]) for name in ("time_ms", "tile", "attempt", "state", "pid", "dispatch_sequence")]
+            for e in read_events(directory.name, root=directory.parent)[1]]
 
 
 def start(directory=None, *, workers=4, image_blocks=2048):
@@ -70,8 +71,15 @@ def start(directory=None, *, workers=4, image_blocks=2048):
     afnetwork.cgruconfig.VARS.update(af_servername="127.0.0.1", af_serverport=port)
     def request(data):
         ok, reply = afnetwork.sendServer(json.dumps(data))
-        return reply if ok else {}
+        return (reply or {}) if ok else {}
     launch("afserver", "image-manager", directory)
+    def listening():
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return True
+        except OSError:
+            return False
+    until("server socket ready", listening)
     until("server ready", lambda: request({"get":{"type":"pools"}}).get("pools"))
     # Limit the entire render (including across jobs) to one calculation.
     from console_cluster import configure_pool
@@ -79,6 +87,27 @@ def start(directory=None, *, workers=4, image_blocks=2048):
     for n in range(workers):
         launch("afrender", f"image-render-{n}", directory)
     until(f"{workers} registered renders", lambda: len(request({"get":{"type":"renders"}}).get("renders",[])) == workers)
+
+
+def check_full_image(done, report=print, *, pixels=None, filename=None):
+    import af
+
+    pixels = bytes(64*64*3) if pixels is None else pixels
+    job, directory = submit(pixels, 64, 64, "invert", delay_ms=3500, filename=filename)
+    until("ENOSPC test worker started", lambda: any(e[3]=="started" for e in events(directory)))
+    fs("put", "/filler", data=bytes((int(fs("free"))-1)*4092))
+    try:
+        until("failed stage", lambda: any(e[3]=="failed" for e in events(directory)))
+        assert not {"tile-0.rgb", "result.png"}.intersection(names(directory))
+        assert not any(e[3]=="committed" for e in events(directory))
+        assert "DON" not in af.Cmd().getJobList(ids=[job])[0]["state"]
+        report("PASS ENOSPC: no formal tile, no completion")
+    finally:
+        fs("rm", "/filler")
+    until("retry after freeing blocks", lambda: done(job))
+    assert read(directory, "tile-0.rgb") == bytes(255-value for value in pixels)
+    assert sum(e[3]=="committed" for e in events(directory)) == 1
+    return job, directory
 
 
 def run():
@@ -149,17 +178,7 @@ def run():
     print("PASS admin termination", events(admin_dir))
     from image_acceptance import check_images
     completed = check_images(runtime, until, done)
-    # Occupy data blocks while a real worker owns a tile that needs four blocks.
-    full_job, full_dir = submit(bytes(64*64*3),64,64,"invert",delay_ms=3500)
-    until("ENOSPC test worker started", lambda: any(e[3]=="started" for e in events(full_dir)))
-    fs("put","/filler",data=bytes((int(fs("free"))-1)*4092))
-    until("failed stage", lambda: any(e[3]=="failed" for e in events(full_dir)))
-    assert not {"tile-0.rgb","result.png"}.intersection(names(full_dir))
-    assert not any(e[3]=="committed" for e in events(full_dir))
-    assert "DON" not in af.Cmd().getJobList(ids=[full_job])[0]["state"]
-    fs("rm","/filler")
-    until("retry after freeing blocks", lambda: done(full_job))
-    assert read(full_dir,"tile-0.rgb")==bytes([255])*(64*64*3)
+    check_full_image(done)
     print("PASS ENOSPC: no formal tile, no completion, successful retry after freeing space")
 
     import hashlib

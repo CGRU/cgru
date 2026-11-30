@@ -12,13 +12,14 @@ def directory(key):
     return Path(os.environ["IMAGE_LAB_ROOT"]) / key
 
 
-def read_events(key, cursor=0):
+def read_events(key, cursor=0, *, root=None):
     """Return whole TSV records and the next byte offset for this job."""
     if cursor < 0:
         raise ValueError("negative event cursor")
     events = []
     try:
-        stream = (directory(key) / "events.tsv").open("rb")
+        location = directory(key) if root is None else Path(root) / directory(key).name
+        stream = (location / "events.tsv").open("rb")
     except FileNotFoundError:
         return cursor, events
     with stream:
@@ -26,14 +27,15 @@ def read_events(key, cursor=0):
         for line in stream:
             if not line.endswith(b"\n"):
                 break
-            millis, tile, attempt, state, pid, sequence = line.decode("ascii").split()
+            millis, tile, attempt, state, pid, sequence, *worker = line.decode("utf-8").rstrip("\n").split("\t", 6)
             events.append(dict(time_ms=int(millis), tile=int(tile), attempt=int(attempt),
-                               state=state, pid=int(pid), dispatch_sequence=int(sequence)))
+                               state=state, pid=int(pid), dispatch_sequence=int(sequence),
+                               worker=worker[0] if worker else None))
             cursor += len(line)
     return cursor, events
 
 
-def terminate_attempt(key, tile, attempt, pid):
+def terminate_attempt(key, tile, attempt, pid, *, signum=signal.SIGTERM):
     """Terminate the specified calculation after pinning and validating its identity."""
     directory(key)
     if min(tile, attempt-1, pid-1) < 0:
@@ -47,6 +49,6 @@ def terminate_attempt(key, tile, attempt, pid):
         if (not worker or not (proc / "exe").samefile(worker)
                 or not {item.encode() for item in expected}.issubset(environ)):
             raise ValueError("PID does not belong to the requested attempt")
-        signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+        signal.pidfd_send_signal(descriptor, signum)
     finally:
         os.close(descriptor)

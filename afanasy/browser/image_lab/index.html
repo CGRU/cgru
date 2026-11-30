@@ -3,17 +3,50 @@
 <title>Afanasy · 图像作业</title>
 <link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/console.css">
 <script defer src="/assets/common.js"></script><script defer src="/assets/tasks.js"></script>
+<script defer src="/assets/timeline.js"></script>
 <script defer src="/assets/console.js"></script></head>
 <body><header><strong>Afanasy</strong><span>图像作业</span><span id="identity"></span><button id="logout" hidden>退出登录</button></header>
 <main><form id="login"><h1>登录管理台</h1><label>用户名<input name="name" autocomplete="username" required></label><label>密码<input type="password" name="password" autocomplete="current-password" required></label><button>登录</button></form>
 <p id="notice" role="status"></p>
-<div id="console" hidden><aside><h2>提交图片</h2><form id="upload"><label>图片<input type="file" name="image" accept="image/png,image/jpeg" required></label>
+<div id="console" hidden>
+<details id="presetPanel" class="preset-panel" hidden>
+<summary>一键验收测试</summary>
+<p class="muted">每张卡片说明测试步骤和通过条件。运行时会启动独立的本机测试集群和磁盘镜像，普通作业可以继续。</p>
+<div id="presetCards" class="preset-grid"></div>
+<section id="presetResult" class="preset-result" hidden aria-labelledby="presetResultTitle">
+<div class="heading"><h2 id="presetResultTitle">测试结果</h2><span id="presetStatus" role="status"></span></div>
+<div class="result-tools"><label>测试记录<select id="presetHistory" aria-label="测试记录"></select></label><button id="presetJobs" type="button">查看本轮作业</button></div>
+<div id="presetEvidence" class="evidence-table" hidden></div>
+<details id="presetLogDetails"><summary>完整执行记录</summary><pre id="presetLog" tabindex="0" aria-label="测试执行记录"></pre></details>
+<div id="presetFiles"></div>
+</section>
+</details>
+<aside><h2>提交图片</h2><form id="upload"><label>图片<input type="file" name="image" accept="image/png,image/jpeg" required></label>
 <label>处理操作<select name="operation"><option value="gray">灰度化</option><option value="invert">反色</option></select></label>
 <label>优先级<select name="priority"><option value="normal">普通</option><option value="high">高</option></select></label><button>提交作业</button></form>
-<section id="queuePanel" hidden><h2>全局就绪队列</h2><ol id="queue"></ol></section><h2 id="jobsTitle">我的作业</h2><nav id="jobs"></nav></aside>
+<section id="queuePanel" hidden><h2>就绪队列</h2>
+<label id="queueScopeLabel" hidden>队列来源<select id="queueScope"><option value="test">当前测试</option><option value="regular">全局作业</option></select></label>
+<p id="queueSummary" class="muted"></p>
+<details id="queueDetails"><summary>查看派发顺序</summary>
+<label>筛选作业<select id="queueFilter"></select></label><ol id="queue"></ol>
+<div class="queue-pager"><button id="queuePrev" type="button">上一页</button><span id="queueRange"></span><button id="queueNext" type="button">下一页</button></div>
+</details></section>
+<h2 id="jobsTitle">我的作业</h2><label id="jobFilterLabel" hidden>筛选作业<select id="jobFilter"><option value="">全部</option><option value="regular">普通作业</option><option value="preset">一键测试</option><option value="run" id="jobRunFilter" hidden>选中的测试轮次</option></select></label>
+<nav id="jobs"></nav></aside>
 <article><p id="empty">请选择或提交一项作业。</p>
-<section id="workspace" hidden><div class="heading"><div><h1 id="title"></h1><p id="summary"></p></div><a id="download" hidden>下载 PNG</a></div>
-<h2>图块画布</h2><p id="progress"></p><div id="canvas" role="group" aria-label="图块画布"></div>
-<h2>进程时间线</h2><div id="timeline"></div>
+<section id="workspace" hidden><div class="heading"><div><h1 id="title"></h1><p id="summary"></p></div>
+<div class="job-actions"><button id="jobTestResult" type="button" hidden>本轮测试结果</button><a id="download" hidden>下载 PNG</a></div></div>
+<div class="heading canvas-heading"><h2>图块画布</h2><label id="equalTilesLabel" hidden><input id="equalTiles" type="checkbox"> 等格查看窄边</label></div>
+<p id="progress"></p><p id="tileDimensions" class="muted"></p><div id="canvas" role="group" aria-label="图块画布"></div>
+<div id="largeCanvas" hidden><canvas id="tileMap" aria-label="大图图块状态总览"></canvas>
+<div class="tile-inspector"><label>定位图块<input id="tileNumber" type="number" min="0" step="1"></label>
+<img id="tileInspectImage" alt="所选图块的处理结果" hidden></div></div>
+<div class="heading timeline-heading"><h2>进程时间线</h2>
+<div class="timeline-options"><label id="timelineScopeLabel" hidden>显示<select id="timelineScope"><option value="trial">同轮作业</option><option value="job">当前作业</option></select></label>
+<label>时间范围<select id="timelineRange"><option value="all">全程</option><option value="recent">最近 30 秒</option><option value="tile">选中图块</option></select></label></div></div>
+<div class="timeline-legend" aria-label="时间线图例"><span class="legend-running">普通计算</span><span class="legend-high">高优计算</span><span class="legend-done">持久化</span><span class="legend-failed">异常退出</span><span class="legend-retry">重派</span><span class="legend-arrival">高优入队</span></div>
+<p id="terminateHint" class="muted" hidden>终止 PID 会模拟一次计算进程故障。该图块将重新排队，其他图块继续处理。</p>
+<p id="terminateStatus" role="status" hidden></p><div id="timeline"></div><div id="timelineActions"></div>
+<p id="attemptSummary" class="muted" hidden></p>
 <h2 id="historyTitle">单块执行历史</h2><div id="nativeTask"></div><ol id="history"></ol>
 </section></article></div></main></body></html>

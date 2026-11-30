@@ -6,6 +6,14 @@ from image_store import names, read
 from image_job import export_png, submit_image
 
 
+def serial_reference(decoded, operation):
+    if operation == "invert":
+        return 255 - decoded
+    b, g, r = decoded.astype(np.uint32).transpose(2, 0, 1)
+    gray = ((77*r + 150*g + 29*b + 128)//256).astype(np.uint8)
+    return np.repeat(gray[:, :, None], 3, axis=2)
+
+
 def check_images(runtime, until, done):
     width, height = 130, 150
     y, x = np.indices((height, width))
@@ -24,12 +32,7 @@ def check_images(runtime, until, done):
         assert len(read(directory, "tile-8.rgb")) == 2*22*3
         assert read(directory, f"original.{suffix}") == (runtime / f"source.{suffix}").read_bytes()
         # Reference traverses the complete decoded input, independently of tile geometry.
-        if operation == "gray":
-            b, g, r = decoded.astype(np.uint32).transpose(2, 0, 1)
-            gray = ((77*r + 150*g + 29*b + 128)//256).astype(np.uint8)
-            expected = np.repeat(gray[:, :, None], 3, axis=2)
-        else:
-            expected = 255 - decoded
+        expected = serial_reference(decoded, operation)
         output = export_png(directory, runtime / f"{suffix}-{operation}.png")
         actual = cv2.imread(str(output), cv2.IMREAD_UNCHANGED)
         assert actual.shape == (height, width, 3) and actual.dtype == np.uint8

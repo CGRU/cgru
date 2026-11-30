@@ -77,7 +77,7 @@ TaskRun::TaskRun( Task * runningTask,
 		static uint64_t dispatchSequence = 0;
 		auto key = m_exec->getEnv().find("IMAGE_JOB_KEY");
 		if (key != m_exec->getEnv().end())
-			image_lab::observe(key->second, m_tasknum, m_progress->starts_count, "dispatched", ++dispatchSequence);
+			image_lab::observe(key->second, m_tasknum, m_progress->starts_count, "dispatched", ++dispatchSequence, 0, render->getName());
 #endif
 	}
 	m_exec->setProgress( m_progress);

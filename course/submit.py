@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import uuid
 from image_store import fs
+from preset_archive import register_job
 
 
 def submit(pixels, width, height, operation, priority="normal", side=64, delay_ms=0, *, original=None, owner=None, filename=None):
@@ -47,6 +48,8 @@ def submit(pixels, width, height, operation, priority="normal", side=64, delay_m
     ok, reply = job.send()
     if not ok or reply.get("id", 0) <= 0:
         raise RuntimeError(f"Afanasy rejected {key}: {reply}")
+    register_job(directory, reply["id"], width=width, height=height, side=side, operation=operation,
+                 priority=priority, owner=owner, filename=filename)
     return reply["id"], directory
 
 
