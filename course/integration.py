@@ -16,8 +16,7 @@ from control import read_events, terminate_attempt
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "course-runtime"
-OUT.mkdir(exist_ok=True)
-runtime = Path(tempfile.mkdtemp(prefix="integration-", dir=OUT))
+runtime = None
 processes = []
 
 
@@ -31,11 +30,11 @@ def until(description, check, timeout=100):
     raise RuntimeError("timeout: " + description)
 
 
-def launch(binary, name):
+def launch(binary, name, directory=None):
     path = shutil.which(binary)
     if not path:
         raise RuntimeError("missing " + binary)
-    with (runtime / (name+".log")).open("a") as log:
+    with ((directory or runtime) / (name+".log")).open("a") as log:
         process = subprocess.Popen([path], env=dict(os.environ, AF_HOSTNAME=name),
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     processes.append(process)
@@ -48,35 +47,38 @@ def events(directory):
     return [line.split() for line in file.read_text().splitlines() if len(line.split()) == 6]
 
 
-def start():
+def start(directory=None, *, workers=4, image_blocks=2048):
+    directory = directory or runtime
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = runtime / "config.json"
+    config = directory / "config.json"
     if config.exists():
         port = json.loads(config.read_text())["cgru_config"]["af_serverport"]
     config.write_text(json.dumps({"cgru_config": {"af_servername": "127.0.0.1",
-                      "af_serverport": port, "af_store_folder": str(runtime / "server"),
+                      "af_serverport": port, "af_store_folder": str(directory / "server"),
                       "af_render_nice": 0}}))
-    (runtime/"home").mkdir(exist_ok=True)
+    (directory/"home").mkdir(exist_ok=True)
     paths = [str(ROOT/"afanasy/python"), str(ROOT/"lib/python")]
-    sys.path[:0] = paths
+    sys.path[:0] = [p for p in paths if p not in sys.path]
     os.environ.update(CGRU_LOCATION=str(ROOT), AF_ROOT=str(ROOT/"afanasy"),
-                      HOME=str(runtime/"home"), CGRU_CUSTOM_CONFIG=str(config),
-                      IMAGE_LAB_ROOT=str(runtime), PYTHONPATH=os.pathsep.join(paths))
-    fs("init", "2048")  # 8 MiB fixed-capacity integration image
+                      HOME=str(directory/"home"), CGRU_CUSTOM_CONFIG=str(config),
+                      IMAGE_LAB_ROOT=str(directory), PYTHONPATH=os.pathsep.join(paths))
+    fs("init", image_blocks)
     import afnetwork
+    # Its Python config is cached even when the next trial uses a new directory/port.
+    afnetwork.cgruconfig.VARS.update(af_servername="127.0.0.1", af_serverport=port)
     def request(data):
         ok, reply = afnetwork.sendServer(json.dumps(data))
         return reply if ok else {}
-    launch("afserver", "image-manager")
+    launch("afserver", "image-manager", directory)
     until("server ready", lambda: request({"get":{"type":"pools"}}).get("pools"))
     # Limit the entire render (including across jobs) to one calculation.
     from console_cluster import configure_pool
     configure_pool(request)
-    for n in range(4):
-        launch("afrender", f"image-render-{n}")
-    until("four registered renders", lambda: len(request({"get":{"type":"renders"}}).get("renders",[])) == 4)
+    for n in range(workers):
+        launch("afrender", f"image-render-{n}", directory)
+    until(f"{workers} registered renders", lambda: len(request({"get":{"type":"renders"}}).get("renders",[])) == workers)
 
 
 def run():
@@ -254,9 +256,17 @@ def shutdown():
     processes.clear()
 
 
-try:
-    run()
-finally:
-    shutdown()
-    for path in runtime.glob("*.log"):
-        print(path.name, path.read_text(errors="replace")[-3500:])
+def main():
+    global runtime
+    OUT.mkdir(exist_ok=True)
+    runtime = Path(tempfile.mkdtemp(prefix="integration-", dir=OUT))
+    try:
+        run()
+    finally:
+        shutdown()
+        for path in runtime.glob("*.log"):
+            print(path.name, path.read_text(errors="replace")[-3500:])
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Check workload metric definitions
+        run: python3 -m unittest discover -s course -p test_workload_benchmark.py
       - name: Build native server, render and tile worker
         run: |
           sudo apt-get update -qq
@@ -43,6 +45,8 @@ jobs:
         env:
           IMAGE_LAB_SCHEDULER_TEST: "1"
         run: /usr/bin/python3 -u course/integration.py
+      - name: Smoke test paired workload benchmark on native renders
+        run: /usr/bin/python3 -u course/workload_benchmark.py --case size-small --case mixed --timeout 90
       - uses: actions/upload-artifact@v4
         if: always()
         with:
