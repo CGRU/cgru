@@ -27,7 +27,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from control import directory, read_events, terminate_attempt
 from image_job import submit_encoded
 from image_store import fs, names, read
-from preset_checks import DATASET, PRESETS, PRESET_SAMPLES, SAMPLES
+from preset_checks import DATASET, PRESETS, PRESET_SAMPLES, SAMPLES, sample
 from preset_archive import read_record, runs
 
 BROWSER = Path(__file__).resolve().parents[1] / "afanasy/browser"
@@ -96,6 +96,8 @@ def create_app():
     run_lock = Lock()
     queue_lock = Lock()
     queue_cache = {}
+    worker_lock = Lock()
+    worker_events = {}
     current_run = None
     archive = Path(os.environ["IMAGE_LAB_ROOT"]).resolve() / "preset-runs"
 
@@ -183,7 +185,7 @@ def create_app():
     def assets(name):
         if name in ("common.js","tasks.js","style.css"):
             return send_from_directory(BROWSER, name)
-        if name in ("console.js","console.css","timeline.js"):
+        if name in ("console.js","console.css","timeline.js","worker_panel.js"):
             return send_from_directory(STATIC, name)
         abort(404)
 
@@ -300,6 +302,57 @@ def create_app():
                 result.append(dict(item, state=native.get("state",""), id=native["id"]))
         return sorted(result,key=lambda j:j["id"],reverse=True)
 
+    @app.get("/api/workers")
+    def workers():
+        if g.user["role"] != "admin":
+            abort(403)
+        import afnetwork
+
+        ok, reply = afnetwork.sendServer(json.dumps({"get": {"type": "renders"}}))
+        if not ok or not reply or "renders" not in reply:
+            abort(503)
+
+        workers = []
+        for render in reply["renders"]:
+            name = render.get("name", "")
+            if not re.fullmatch(r"image-render-\d+", name):
+                continue
+            online = "ONL" in render.get("state", "").split()
+            worker = dict(worker=name, state="idle" if online else "offline")
+            tasks = render.get("tasks", [])
+            if online and tasks:
+                worker["state"] = "busy"
+                task = tasks[0]
+                match = re.fullmatch(r"Image ([0-9a-f]{32})", task.get("job_name", ""))
+                if task.get("service") == "image_tile" and match:
+                    worker.update(key=match[1], tile=task["task_num"], attempt=task.get("number", 0),
+                                  state="dispatched")
+            workers.append(worker)
+
+        with worker_lock:
+            assigned = {worker["key"] for worker in workers if "key" in worker}
+            for key in worker_events.keys() - assigned:
+                del worker_events[key]
+            for key in assigned:
+                cursor, latest = worker_events.get(key, (0, {}))
+                cursor, delta = read_events(key, cursor)
+                for event in delta:
+                    tile, attempt = event["tile"], event["attempt"]
+                    if event["state"] == "started":
+                        latest[tile] = (attempt, event["pid"])
+                    elif event["state"].startswith(("exit-", "signal-")) and latest.get(tile, (None,))[0] == attempt:
+                        latest[tile] = (attempt, None)
+                worker_events[key] = cursor, latest
+            for worker in workers:
+                if "key" not in worker:
+                    continue
+                _, latest = worker_events[worker["key"]]
+                attempt, pid = latest.get(worker["tile"], (None, None))
+                if attempt == worker["attempt"]:
+                    worker.update(pid=pid, state="running" if pid else "finishing")
+
+        return jsonify(sorted(workers, key=lambda worker: int(worker["worker"].rsplit("-", 1)[1])))
+
     @app.get("/api/queue")
     def queue():
         if g.user["role"] != "admin":
@@ -359,6 +412,14 @@ def create_app():
         except (ValueError,cv2.error):
             abort(400)
         return jsonify(id=job,key=d.name),201
+
+    @app.post("/api/jobs/demo")
+    def manual_demo():
+        if g.user["role"] != "admin":
+            abort(403)
+        job, path = submit_encoded(sample(0, 192, 192), "gray", owner=g.user["name"],
+                                   filename="手动演示 · 鹦鹉.png", delay_ms=6500)
+        return jsonify(id=job, key=path.name), 201
 
     @app.get("/api/jobs/<key>")
     def detail(key):

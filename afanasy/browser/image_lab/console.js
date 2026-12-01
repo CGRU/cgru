@@ -8,6 +8,7 @@ let jobRunFilter;
 let jobItems = [], queueOffset = 0, queueSignature, lastQueueQuery;
 let related = new Map();
 let focusAttempt = false, lastJobDetail = 0, completedAt = 0, timelineRevision = 0, cachedTimeline;
+let workerSnapshot = null, workerPanelSignature;
 let lastTermination;
 const pendingStops = new Set();
 const labels = {queued:"进入队列",dispatched:"派发", started:"开始", killed:"已终止", failed:"失败", requeued:"重新入队",
@@ -32,7 +33,7 @@ function signedIn(info) {
     user=info; el("login").hidden=true; el("console").hidden=false; el("logout").hidden=false;
     el("identity").textContent=info.name+" · "+(info.role==="admin"?"管理员":"普通用户");
     el("jobsTitle").textContent=info.role==="admin"?"全部作业":"我的作业";
-    el("presetPanel").hidden=el("terminateHint").hidden=info.role!=="admin";
+    el("presetPanel").hidden=el("manualDemo").hidden=info.role!=="admin";
     el("jobFilterLabel").hidden=info.role!=="admin";
     refresh();
 }
@@ -47,9 +48,25 @@ el("upload").onsubmit=async e=>{
     try {const result=await post("jobs",new FormData(e.target));e.target.reset();el("jobFilter").value="";followRun=null;choose(result.key);el("notice").textContent="";}
     catch(err){message(err);} finally{button.disabled=false;}
 };
+el("manualDemo").onclick=async()=>{
+    const button=el("manualDemo");
+    button.disabled=true;
+    try {
+        const result=await post("jobs/demo",{});
+        el("notice").textContent="";
+        el("jobFilter").value="regular";
+        followRun=null;
+        choose(result.key,0,true);
+    } catch(error) {
+        message(error);
+    } finally {
+        button.disabled=false;
+    }
+};
 function choose(id, tile=0, scroll=false, focus=false) {
     key=id;version++;cursor=0;events=[];selected=tile;job=null;listSignature=null;related=new Map();
     focusAttempt=focus;lastJobDetail=0;completedAt=0;cachedTimeline=null;
+    workerSnapshot=null;workerPanelSignature=null;
     el("equalTiles").checked=false;
     const preset=Boolean(jobItems.find(item=>item.key===id)?.run_id);
     el("queueScopeLabel").hidden=!preset;
@@ -214,19 +231,21 @@ async function stopCalculation(jobKey,start,button) {
     try {
         await post("jobs/"+jobKey+"/terminate",{tile:start.tile,attempt:start.attempt,pid:start.pid});
         lastTermination={jobKey,start};
+        el("notice").textContent="";
         if (key===jobKey && job) {
             selected=start.tile;
-            el("notice").textContent="";
             render();
             refresh();
+        } else {
+            followRun=null;
+            choose(jobKey,start.tile);
         }
     } catch (error) {
         pendingStops.delete(identity);
-        if (key===jobKey && job) {
-            message(error.status===409 ? new Error("这个 PID 已退出或已换成新的尝试，请查看最新执行记录。") : error);
-            render();
-            refresh();
-        }
+        message(error.status===409 ? new Error("这个 PID 已退出或已换成新的尝试，请查看最新执行记录。") : error);
+        workerPanelSignature=null;
+        if (job) render();
+        refresh();
     }
 }
 
@@ -343,8 +362,14 @@ async function refresh() {
         const queueQuery=queuePath+"@"+queueStatus;
         const queueArchived=queueStatus && queueStatus!=="running";
         const needsQueue=user.role==="admin" && (!queueArchived || queueQuery!==lastQueueQuery);
-        const [jobs,ready]=await Promise.all([api("jobs"),needsQueue?api(queuePath):Promise.resolve(null)]);
+        const watchWorkers=user.role==="admin" && key && !jobItems.find(item=>item.key===key)?.run_id;
+        const [jobs,ready,workerRows]=await Promise.all([
+            api("jobs"),needsQueue?api(queuePath):Promise.resolve(null),
+            watchWorkers?api("workers").catch(()=>null):Promise.resolve(null),
+        ]);
         if(at!==version)return;
+        const workersChanged=JSON.stringify(workerRows)!==JSON.stringify(workerSnapshot);
+        workerSnapshot=workerRows;
         if(ready) {lastQueueQuery=queueQuery;renderQueue(ready);}
         jobItems=jobs;
         el("presetJobs").disabled=!jobs.some(item=>item.run_id===currentPresetRun?.id);
@@ -369,7 +394,10 @@ async function refresh() {
         const peerJobs=listed?.run_id && el("timelineScope").value==="trial"
             ? jobs.filter(peer=>peer.key!==key && peer.run_id===listed.run_id && peer.trial===listed.trial) : [];
         const peersToRead=peerJobs.filter(peer=>!archived || !related.get(peer.key)?.finished);
-        if(frozen && !peersToRead.length)return;
+        if(frozen && !peersToRead.length){
+            if(workersChanged)render();
+            return;
+        }
         const [delta,peerDeltas]=await Promise.all([
             frozen?{events:[],cursor}:api(path+"/events?cursor="+cursor),
             Promise.all(peersToRead.map(async peer=>{
@@ -398,7 +426,7 @@ async function refresh() {
         item.runStatus=retired;
         job=item;cursor=delta.cursor;events.push(...delta.events);
         el("workspace").hidden=false;el("empty").hidden=true;
-        if(changed)render();
+        if(changed||workersChanged)render();
         if(scrollToJob){el("workspace").scrollIntoView({block:"start"});scrollToJob=false;}
     } catch(e){if(at===version)message(e);} finally{busy=false;if(at!==version)refresh();}
 }
@@ -414,45 +442,50 @@ function render(){
         +" · "+(job.priority==="high"?"高":"普通")+"优先级 · "+side+" 像素切块";
     el("progress").textContent=done.size+" / "+total+" 块已提交 · "+cols+" 列 × "+rows+" 行";
     const dimensions=[Math.min(side,width-(selected%cols)*side),Math.min(side,height-Math.floor(selected/cols)*side)];
-    el("tileDimensions").textContent="图块 "+selected+" · "+dimensions.join(" × ")+" 像素";
     el("download").hidden=!job.complete;el("download").href="/api/jobs/"+key+"/download";
     const pick=(id,tile)=>{if(id===key){selected=tile;render();}else{followRun=null;choose(id,tile);}};
-    const tileState=tile=>{
-        const history=tileEvents.get(tile)||[];
-        const last=history[history.length-1];
-        return {label:done.has(tile)?"已完成":last?.state==="started"?"运行中":"等待",
-                retry:history.some(e=>e.attempt>1||e.state==="requeued")};
-    };
-    renderCanvas({width,height,side,cols,rows,total,done,tileState,pick});
-
     const test=Boolean(job.run_id);
     el("jobTestResult").hidden=!test;
     el("timelineScopeLabel").hidden=!test;
-    el("terminateHint").hidden=user.role!=="admin"||test;
     const peers=test&&el("timelineScope").value==="trial" ? [...related.values()] : [];
     const scope=el("timelineScope").value;
     if(cachedTimeline?.revision!==timelineRevision || cachedTimeline?.scope!==scope) {
         cachedTimeline={revision:timelineRevision,scope,model:timelineModel([{job,events},...peers])};
     }
     const model=cachedTimeline.model;
+    const live=test ? job.runStatus==="running" : !job.complete;
     drawTimeline(el("timeline"),model,{key,tile:selected,range:el("timelineRange").value,pick,
-        live:test ? job.runStatus==="running" : !job.complete});
+        live});
     const runs=model.attempts.filter(item=>item.job.key===key);
-    const buttons=[];
     for(const {start,end} of runs){
-        const identity=stopIdentity(key,start);
-        if(end) pendingStops.delete(identity);
-        if(!end&&user.role==="admin"&&!test){
-            const pending=pendingStops.has(identity);
-            const stop=create("button",pending?"等待退出…":"终止 PID "+start.pid);
-            const jobKey=key;
-            stop.className="stop";
-            stop.disabled=pending;
-            stop.onclick=()=>stopCalculation(jobKey,start,stop);
-            buttons.push(stop);
-        }
+        if(end) pendingStops.delete(stopIdentity(key,start));
     }
-    el("timelineActions").replaceChildren(...buttons);
+    const assignments=tileWorkers(runs,test?null:workerSnapshot,key,done,live);
+    const currentTile=assignments.get(selected);
+    const tileOwner=currentTile ? " · "+workerStyle(currentTile.worker).label : "";
+    el("tileDimensions").textContent="图块 "+selected+" · "+dimensions.join(" × ")+" 像素"+tileOwner;
+    const tileState=tile=>{
+        const history=tileEvents.get(tile)||[];
+        const assignment=assignments.get(tile);
+        const running=["running","finishing","dispatched"].includes(assignment?.state);
+        return {label:done.has(tile)?"已完成":running?"运行中":"等待",assignment,
+                retry:history.some(e=>e.attempt>1||e.state==="requeued")};
+    };
+    renderCanvas({width,height,side,cols,rows,total,done,tileState,pick});
+    const canStop=user.role==="admin"&&!test;
+    const globalWorkers=canStop&&workerSnapshot!==null;
+    const workers=globalWorkers ? workerSnapshot : observedWorkers(model,job,live);
+    const monitorSignature=JSON.stringify([key,globalWorkers,workers,[...pendingStops]]);
+    if(monitorSignature!==workerPanelSignature){
+        workerPanelSignature=monitorSignature;
+        el("workerScope").textContent=test?"自动测试":globalWorkers?"主集群":"当前作业";
+        el("workerHint").textContent=test ? "同色边框对应执行端。手动终止请使用普通作业。"
+            : canStop ? "同色边框对应执行端。终止计算后，图块会自动重派。"
+            : "同色边框对应处理此作业的执行端。";
+        renderWorkerCards(el("workerCards"),workers,{key,canStop,pick,
+            pending:(id,event)=>pendingStops.has(stopIdentity(id,event)),stop:stopCalculation,
+            name:id=>jobItems.find(item=>item.key===id)?.filename||"其他作业"});
+    }
     showTermination(tileEvents);
     const history=tileEvents.get(selected)||[], attemptsForTile=runs.filter(r=>r.start.tile===selected);
     el("attemptSummary").hidden=!attemptsForTile.length;
@@ -489,6 +522,19 @@ function renderCanvas({width,height,side,cols,rows,total,done,tileState,pick}) {
             const state=tileState(tile);
             ctx.fillStyle=state.label==="已完成"?"#248472":state.label==="运行中"?"#edbd63":"#d8e0e5";
             ctx.fillRect((tile%cols)*cellWidth,Math.floor(tile/cols)*cellHeight,Math.max(1,cellWidth-1),Math.max(1,cellHeight-1));
+            const assignment=state.assignment;
+            if(assignment&&(state.label==="运行中"||assignment.latest)){
+                const appearance=workerStyle(assignment.worker);
+                const x=(tile%cols)*cellWidth, y=Math.floor(tile/cols)*cellHeight;
+                ctx.strokeStyle=appearance.color;
+                ctx.lineWidth=Math.min(2,cellWidth/2,cellHeight/2);
+                ctx.strokeRect(x,y,cellWidth,cellHeight);
+                if(cellWidth>=22&&cellHeight>=16){
+                    ctx.font="bold 10px system-ui";
+                    ctx.fillStyle=appearance.color;
+                    ctx.fillText(appearance.badge,x+3,y+12);
+                }
+            }
         }
         ctx.strokeStyle="#143f5a";ctx.lineWidth=2;
         ctx.strokeRect((selected%cols)*cellWidth,Math.floor(selected/cols)*cellHeight,cellWidth,cellHeight);
@@ -516,9 +562,28 @@ function renderCanvas({width,height,side,cols,rows,total,done,tileState,pick}) {
     if(!equal&&rows>1)grid.style.gridTemplateRows="repeat("+(rows-1)+",minmax(0,1fr)) minmax(0,"+((height-(rows-1)*side)/side)+"fr)";
     for(let t=0;t<total;t++){
         let b=grid.children[t];
-        if(!b){b=create("button");b.className="tile";b.append(create("span",String(t)));b.setAttribute("aria-label","图块 "+t);b.onclick=()=>{selected=t;render();};grid.append(b);}
-        const {label:state,retry}=tileState(t);
-        b.title="图块 "+t+" · "+state;b.classList.toggle("running",state==="运行中");
+        if(!b){
+            b=create("button");
+            b.className="tile";
+            const number=create("span",String(t)), badge=create("span");
+            number.className="tile-number";
+            badge.className="tile-worker";
+            badge.hidden=true;
+            b.append(number,badge);
+            b.setAttribute("aria-label","图块 "+t);
+            b.onclick=()=>{selected=t;render();};
+            grid.append(b);
+        }
+        const {label:state,retry,assignment}=tileState(t);
+        const appearance=assignment ? workerStyle(assignment.worker) : null;
+        const badge=b.querySelector(".tile-worker");
+        badge.hidden=!appearance?.badge;
+        badge.textContent=appearance?.badge||"";
+        b.dataset.worker=assignment?.worker||"";
+        b.style.setProperty("--worker-color",appearance?.color||"");
+        b.title="图块 "+t+" · "+state+(appearance?" · "+appearance.label:"");
+        b.classList.toggle("running",state==="运行中");
+        b.classList.toggle("worker-outline",Boolean(appearance?.badge&&(state==="运行中"||assignment.latest)));
         b.classList.toggle("retry",retry);
         b.classList.toggle("selected",t===selected);
         if(done.has(t)&&!b.querySelector("img")){const img=create("img");img.alt="已处理图块 "+t;img.src="/api/jobs/"+key+"/tiles/"+t;b.append(img);}

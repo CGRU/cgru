@@ -29,7 +29,10 @@ async function run(){
         }
         await login(a,"alice");await login(b,"bob");
         assert.equal((await ordinary.request.get(base+"/api/presets")).status(),403);
+        assert.equal((await ordinary.request.get(base+"/api/workers")).status(),403);
+        assert.equal((await ordinary.request.post(base+"/api/jobs/demo",{headers:{"X-Image-Lab":"1"},data:{}})).status(),403);
         assert(await a.locator("#presetPanel").isHidden());
+        assert(await a.locator("#manualDemo").isHidden());
         const foreign=await submit(b,"source.jpg");
         for(const suffix of ["","/events","/tiles/0","/download"]){
             assert.equal((await ordinary.request.get(base+"/api/jobs/"+foreign+suffix)).status(),404);
@@ -45,11 +48,16 @@ async function run(){
         await login(b,"manager");
         const key=await submit(a,"source.png");
         await b.getByRole("button",{name:/source\.png ·/}).click({timeout:30000});
-        const stop=b.getByRole("button",{name:/^终止 PID /}).first();
+        const stop=b.locator('#workerCards [data-job-key="'+key+'"]').getByRole("button",{name:/^终止 PID /}).first();
         await stop.waitFor({timeout:60000});
         const old=Number((await stop.textContent()).split(" ").pop());
-        const bar=b.locator('.timeline-bar[data-pid="'+old+'"]');
-        const tile=Number((await bar.getAttribute("aria-label")).match(/图块 (\d+)/)[1]);
+        const card=b.locator('.worker-card[data-pid="'+old+'"]');
+        const tile=Number(await card.getAttribute("data-tile"));
+        const worker=await card.getAttribute("data-worker");
+        const outline=b.getByRole("button",{name:"图块 "+tile,exact:true});
+        await outline.waitFor();
+        assert.equal(await outline.getAttribute("data-worker"),worker);
+        assert.match(await outline.getAttribute("class"),/worker-outline/);
         // Target this specific PID even if the next refresh reorders rows.
         await b.getByRole("button",{name:"终止 PID "+old,exact:true}).click();
         await b.getByRole("button",{name:"图块 "+tile,exact:true}).click();
@@ -83,12 +91,14 @@ async function run(){
         assert.equal(await evidence.count(),4);
         assert.match(await evidence.first().textContent(),/384×256.*6 列 × 4 行/);
         await evidence.filter({hasText:"花窗"}).getByRole("button",{name:"查看作业"}).click();
-        await b.getByText("图块 1 · 1 × 63 像素",{exact:true}).waitFor();
+        await b.locator("#tileDimensions").filter({hasText:"图块 1 · 1 × 63 像素"}).waitFor();
         await b.getByLabel("等格查看窄边").check();
         assert.equal(await b.locator("#canvas .tile").count(),2);
         const artifact=await b.getByRole("link",{name:"下载验证成品 PNG"}).getAttribute("href");
         assert.equal((await operator.request.get(base+artifact)).status(),200);
         assert.equal(await b.locator("#jobs button").filter({hasText:/测试 · 图片校验/}).count(),4);
+        assert.equal(await b.locator("#workerCards .worker-stop").count(),0);
+        assert.equal(await b.locator("#presetCards").getByText("课程要求 · B",{exact:true}).count(),0);
         assert.deepEqual(errors,[]);
         console.log("PASS two browser sessions, owner isolation, admin kill: tile",tile,"PID",old,"->",next,
                     "attempt 2 committed; 9 real previews, correct PNG download, preset pixel check; job",key);
