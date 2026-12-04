@@ -1285,11 +1285,14 @@ class Cmd:
         return None
 
     def renderGetLocal(self):
-        """Missing DocString
-
-        :return:
-        """
-        return self.renderGetList(cgruconfig.VARS['HOSTNAME'])
+        """Get renders whose name equals this host."""
+        hostname = cgruconfig.VARS['HOSTNAME']
+        renders = self.renderGetList(hostname)
+        if renders is None:
+            return None
+        # Server get-by-mask still uses prefix find, so hostname
+        # "host2" would also match "host20". Filter to exact name.
+        return [r for r in renders if r.get('name') == hostname]
 
     def appendBlocks(self, jobId, blocks, verbose=False):
         """Append new blocks to an existing job
