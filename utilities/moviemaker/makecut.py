@@ -187,7 +187,7 @@ for shot in Shots:
 
     nums = re.findall(r'\d+',imgfiles[0])
     if len(nums) == 0:
-        errExit('Can`t find numbers in %s', imgfiles[0])
+        errExit('Can`t find numbers in %s' % imgfiles[0])
     nums = nums[-1]
     sequence = imgfiles[0][:imgfiles[0].rfind(nums)]
     padding = len(nums)
@@ -196,7 +196,7 @@ for shot in Shots:
     frame_first = int(nums)
     nums = re.findall(r'\d+',imgfiles[-1])
     if len(nums) == 0:
-        errExit('Can`t find numbers in %s', imgfiles[-1])
+        errExit('Can`t find numbers in %s' % imgfiles[-1])
     frame_last = int(nums[-1])
 
     print('{"sequence":"%s","first":%d,"last":%d,"count":%d},' % (sequence, frame_first, frame_last, len(imgfiles)))
