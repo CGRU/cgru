@@ -112,7 +112,7 @@ class AfanasySubmitter(lwsdk.IGeneric):
             block.setFiles(
                 afcommon.patternFromDigits(afcommon.patternFromStdC(images)).split(";")
             )
-            job.setFolder("output", os.path.pardir(images))
+            job.setFolder("output", os.path.dirname(images))
 
         if self.host_mask_ctl.get_str():
             block.setHostsMask(self.host_mask_ctl.get_str())
